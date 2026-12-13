@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { ensureDb, getSql } from "@/lib/db";
 import { isAdminRequest } from "@/lib/auth";
 
 export async function PUT(
@@ -11,36 +11,38 @@ export async function PUT(
   }
 
   try {
+    await ensureDb();
+    const sql = getSql();
     const { id } = await context.params;
+    const productId = Number(id);
     const body = await req.json();
-    const db = getDb();
 
-    const existing = db.prepare("SELECT * FROM products WHERE id = ?").get(Number(id));
-    if (!existing) {
+    const existingRows = await sql`SELECT * FROM products WHERE id = ${productId}`;
+    if (existingRows.length === 0) {
       return NextResponse.json({ error: "Product not found" }, { status: 404 });
     }
+    const cur = existingRows[0];
 
-    const fields = ["name", "category", "description", "duration", "price", "original_price", "badge", "accent_color", "in_stock"];
-    const updates: string[] = [];
-    const values: (string | number)[] = [];
+    const updatedRows = await sql`
+      UPDATE products
+      SET
+        name = ${body.name ?? cur.name},
+        category = ${body.category ?? cur.category},
+        description = ${body.description ?? cur.description},
+        duration = ${body.duration ?? cur.duration},
+        price = ${body.price !== undefined ? Number(body.price) : cur.price},
+        original_price = ${body.original_price !== undefined ? Number(body.original_price) : cur.original_price},
+        badge = ${body.badge ?? cur.badge},
+        accent_color = ${body.accent_color ?? cur.accent_color},
+        in_stock = ${body.in_stock !== undefined ? (body.in_stock ? 1 : 0) : cur.in_stock}
+      WHERE id = ${productId}
+      RETURNING *
+    `;
 
-    for (const field of fields) {
-      if (body[field] !== undefined) {
-        updates.push(`${field} = ?`);
-        values.push(field === "in_stock" ? (body[field] ? 1 : 0) : body[field]);
-      }
-    }
-
-    if (updates.length === 0) {
-      return NextResponse.json({ product: existing });
-    }
-
-    values.push(Number(id));
-    db.prepare(`UPDATE products SET ${updates.join(", ")} WHERE id = ?`).run(...values);
-    const updated = db.prepare("SELECT * FROM products WHERE id = ?").get(Number(id));
-    return NextResponse.json({ product: updated });
-  } catch {
-    return NextResponse.json({ error: "Failed to update product" }, { status: 500 });
+    return NextResponse.json({ product: updatedRows[0] });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Failed to update product";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
 
@@ -52,11 +54,16 @@ export async function DELETE(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { id } = await context.params;
-  const db = getDb();
-  const result = db.prepare("DELETE FROM products WHERE id = ?").run(Number(id));
-  if (result.changes === 0) {
-    return NextResponse.json({ error: "Product not found" }, { status: 404 });
+  try {
+    await ensureDb();
+    const sql = getSql();
+    const { id } = await context.params;
+    const rows = await sql`DELETE FROM products WHERE id = ${Number(id)} RETURNING id`;
+    if (rows.length === 0) {
+      return NextResponse.json({ error: "Product not found" }, { status: 404 });
+    }
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ error: "Failed to delete product" }, { status: 500 });
   }
-  return NextResponse.json({ ok: true });
 }

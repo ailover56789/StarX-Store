@@ -1,15 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
-import path from "node:path";
-import fs from "node:fs";
-
-const DATA_DIR = path.join(process.cwd(), "data");
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-
-const DB_PATH = path.join(DATA_DIR, "starx-store.db");
-
-let dbInstance: DatabaseSync | null = null;
+import { neon } from "@neondatabase/serverless";
 
 export interface Product {
   id: number;
@@ -41,50 +30,68 @@ export interface Order {
   created_at: string;
 }
 
-export function getDb(): DatabaseSync {
-  if (!dbInstance) {
-    dbInstance = new DatabaseSync(DB_PATH);
-    dbInstance.exec(`
-      CREATE TABLE IF NOT EXISTS products (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        slug TEXT NOT NULL UNIQUE,
-        category TEXT NOT NULL,
-        description TEXT NOT NULL,
-        duration TEXT NOT NULL,
-        price INTEGER NOT NULL,
-        original_price INTEGER NOT NULL,
-        badge TEXT DEFAULT '',
-        accent_color TEXT DEFAULT '#6366f1',
-        in_stock INTEGER DEFAULT 1,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-      );
+const DEFAULT_DB_URL =
+  process.env.DATABASE_URL || process.env.POSTGRES_URL || "";
 
-      CREATE TABLE IF NOT EXISTS orders (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        order_code TEXT NOT NULL UNIQUE,
-        customer_name TEXT NOT NULL,
-        customer_email TEXT NOT NULL,
-        customer_whatsapp TEXT NOT NULL,
-        items_json TEXT NOT NULL,
-        total_amount INTEGER NOT NULL,
-        payment_method TEXT NOT NULL,
-        payment_ref TEXT DEFAULT '',
-        status TEXT DEFAULT 'pending',
-        delivery_note TEXT DEFAULT '',
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
+let initPromise: Promise<void> | null = null;
 
-    const countRow = dbInstance.prepare("SELECT COUNT(*) as count FROM products").get() as { count: number };
-    if (countRow.count === 0) {
-      seedProducts(dbInstance);
-    }
+export function getSql() {
+  if (!DEFAULT_DB_URL) {
+    throw new Error("DATABASE_URL is not configured");
   }
-  return dbInstance;
+  return neon(DEFAULT_DB_URL);
 }
 
-function seedProducts(db: DatabaseSync) {
+export async function ensureDb() {
+  if (!initPromise) {
+    initPromise = (async () => {
+      const sql = getSql();
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS products (
+          id SERIAL PRIMARY KEY,
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL UNIQUE,
+          category TEXT NOT NULL,
+          description TEXT NOT NULL,
+          duration TEXT NOT NULL,
+          price INTEGER NOT NULL,
+          original_price INTEGER NOT NULL,
+          badge TEXT DEFAULT '',
+          accent_color TEXT DEFAULT '#52a424',
+          in_stock INTEGER DEFAULT 1,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS orders (
+          id SERIAL PRIMARY KEY,
+          order_code TEXT NOT NULL UNIQUE,
+          customer_name TEXT NOT NULL,
+          customer_email TEXT NOT NULL,
+          customer_whatsapp TEXT NOT NULL,
+          items_json TEXT NOT NULL,
+          total_amount INTEGER NOT NULL,
+          payment_method TEXT NOT NULL,
+          payment_ref TEXT DEFAULT '',
+          status TEXT DEFAULT 'pending',
+          delivery_note TEXT DEFAULT '',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `;
+
+      const countRows = await sql`SELECT COUNT(*)::int AS count FROM products`;
+      const count = Number(countRows[0]?.count ?? 0);
+      if (count === 0) {
+        await seedProducts(sql);
+      }
+    })();
+  }
+  return initPromise;
+}
+
+async function seedProducts(sql: ReturnType<typeof getSql>) {
   const seedData = [
     {
       name: "Netflix 4K UHD",
@@ -208,12 +215,11 @@ function seedProducts(db: DatabaseSync) {
     },
   ];
 
-  const insert = db.prepare(`
-    INSERT INTO products (name, slug, category, description, duration, price, original_price, badge, accent_color, in_stock)
-    VALUES (@name, @slug, @category, @description, @duration, @price, @original_price, @badge, @accent_color, @in_stock)
-  `);
-
   for (const item of seedData) {
-    insert.run(item);
+    await sql`
+      INSERT INTO products (name, slug, category, description, duration, price, original_price, badge, accent_color, in_stock)
+      VALUES (${item.name}, ${item.slug}, ${item.category}, ${item.description}, ${item.duration}, ${item.price}, ${item.original_price}, ${item.badge}, ${item.accent_color}, ${item.in_stock})
+      ON CONFLICT (slug) DO NOTHING
+    `;
   }
 }

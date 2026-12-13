@@ -312,15 +312,15 @@ export default function StorefrontPage() {
           </h2>
           <div className="flex items-center justify-center gap-3 text-xs sm:text-sm text-gray-600">
             <span>
-              Yesterday : <strong className="text-gray-900">129</strong>
+              Yesterday : <strong className="text-gray-900">0</strong>
             </span>
             <span className="text-gray-300">|</span>
             <span>
-              Today : <strong className="text-gray-900">93</strong>
+              Today : <strong className="text-gray-900">0</strong>
             </span>
             <span className="text-gray-300">|</span>
             <span>
-              Till Date : <strong className="text-gray-900">62346</strong>
+              Till Date : <strong className="text-gray-900">0</strong>
             </span>
           </div>
         </div>

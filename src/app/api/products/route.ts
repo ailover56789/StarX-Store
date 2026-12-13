@@ -1,27 +1,42 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { ensureDb, getSql } from "@/lib/db";
 import { isAdminRequest } from "@/lib/auth";
 
 export async function GET(req: NextRequest) {
-  const db = getDb();
-  const category = req.nextUrl.searchParams.get("category");
-  const search = req.nextUrl.searchParams.get("q");
+  try {
+    await ensureDb();
+    const sql = getSql();
+    const category = req.nextUrl.searchParams.get("category");
+    const search = req.nextUrl.searchParams.get("q");
 
-  let query = "SELECT * FROM products WHERE 1=1";
-  const params: (string | number)[] = [];
+    let products;
+    if (category && category !== "All" && search) {
+      const pattern = `%${search}%`;
+      products = await sql`
+        SELECT * FROM products
+        WHERE category = ${category} AND (name ILIKE ${pattern} OR description ILIKE ${pattern})
+        ORDER BY id ASC
+      `;
+    } else if (category && category !== "All") {
+      products = await sql`
+        SELECT * FROM products WHERE category = ${category} ORDER BY id ASC
+      `;
+    } else if (search) {
+      const pattern = `%${search}%`;
+      products = await sql`
+        SELECT * FROM products
+        WHERE name ILIKE ${pattern} OR description ILIKE ${pattern}
+        ORDER BY id ASC
+      `;
+    } else {
+      products = await sql`SELECT * FROM products ORDER BY id ASC`;
+    }
 
-  if (category && category !== "All") {
-    query += " AND category = ?";
-    params.push(category);
+    return NextResponse.json({ products });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Database error";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
-  if (search) {
-    query += " AND (name LIKE ? OR description LIKE ?)";
-    params.push(`%${search}%`, `%${search}%`);
-  }
-
-  query += " ORDER BY id ASC";
-  const products = db.prepare(query).all(...params);
-  return NextResponse.json({ products });
 }
 
 export async function POST(req: NextRequest) {
@@ -30,6 +45,8 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    await ensureDb();
+    const sql = getSql();
     const body = await req.json();
     const {
       name,
@@ -39,7 +56,7 @@ export async function POST(req: NextRequest) {
       price,
       original_price,
       badge = "",
-      accent_color = "#6366f1",
+      accent_color = "#52a424",
       in_stock = 1,
     } = body;
 
@@ -47,32 +64,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
 
-    const slug = `${name
+    const slug = `${String(name)
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/(^-|-$)/g, "")}-${Date.now().toString(36)}`;
 
-    const db = getDb();
-    const result = db
-      .prepare(
-        `INSERT INTO products (name, slug, category, description, duration, price, original_price, badge, accent_color, in_stock)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        name,
-        slug,
-        category,
-        description,
-        duration,
-        Number(price),
-        Number(original_price),
-        badge,
-        accent_color,
-        in_stock ? 1 : 0
-      );
+    const rows = await sql`
+      INSERT INTO products (name, slug, category, description, duration, price, original_price, badge, accent_color, in_stock)
+      VALUES (${name}, ${slug}, ${category}, ${description}, ${duration}, ${Number(price)}, ${Number(original_price)}, ${badge}, ${accent_color}, ${in_stock ? 1 : 0})
+      RETURNING *
+    `;
 
-    const created = db.prepare("SELECT * FROM products WHERE id = ?").get(result.lastInsertRowid);
-    return NextResponse.json({ product: created }, { status: 201 });
+    return NextResponse.json({ product: rows[0] }, { status: 201 });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to create product";
     return NextResponse.json({ error: message }, { status: 500 });

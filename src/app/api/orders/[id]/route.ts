@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { ensureDb, getSql } from "@/lib/db";
 import { isAdminRequest } from "@/lib/auth";
 
 export async function PATCH(
@@ -11,23 +11,24 @@ export async function PATCH(
   }
 
   try {
+    await ensureDb();
+    const sql = getSql();
     const { id } = await context.params;
     const { status, delivery_note } = await req.json();
-    const db = getDb();
 
-    const existing = db.prepare("SELECT * FROM orders WHERE id = ?").get(Number(id));
-    if (!existing) {
+    const rows = await sql`
+      UPDATE orders
+      SET
+        status = COALESCE(${status ?? null}, status),
+        delivery_note = COALESCE(${delivery_note ?? null}, delivery_note)
+      WHERE id = ${Number(id)}
+      RETURNING *
+    `;
+
+    if (rows.length === 0) {
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
-
-    db.prepare("UPDATE orders SET status = COALESCE(?, status), delivery_note = COALESCE(?, delivery_note) WHERE id = ?").run(
-      status ?? null,
-      delivery_note ?? null,
-      Number(id)
-    );
-
-    const updated = db.prepare("SELECT * FROM orders WHERE id = ?").get(Number(id));
-    return NextResponse.json({ order: updated });
+    return NextResponse.json({ order: rows[0] });
   } catch {
     return NextResponse.json({ error: "Failed to update order" }, { status: 500 });
   }
